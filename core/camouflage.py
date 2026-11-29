@@ -16,31 +16,21 @@ def _mainstream_leagues():
     return model.MAINSTREAM_LEAGUES
 
 def pick_camouflage(real_bet_count_today):
-    if _camo_count_today() > 0:
-        return None
+    if _camo_count_today() > 0: return None
     target = max(1, round(real_bet_count_today * CAMO_RATE))
-    if real_bet_count_today < 5:
-        target = 1 if random.random() < 0.5 else 0
-    if target == 0:
-        return None
+    if real_bet_count_today < 5: target = 1 if random.random() < 0.5 else 0
+    if target == 0: return None
     kind = random.choice(["mainstream_single", "small_accumulator"])
     stake = round(random.uniform(43, 73), 0)
-    return {
-        "type": kind,
-        "stake": stake,
-        "market": "mainstream 1X2",
-        "reason": "break sharp pattern; look recreational",
-    }
+    return {"type": kind, "stake": stake, "market": "mainstream 1X2", "reason": "break sharp pattern; look recreational"}
 
 def cashout_instruction(bet_id, league, potential_profit):
-    if league not in _mainstream_leagues():
-        return "Do not cash out. Let it settle."
-    if not potential_profit or potential_profit <= 0:
-        return "Do not cash out. Let it settle."
-    roll = random.random()
-    if roll > 0.15:
-        return "Do not cash out. Let it settle."
-    threshold = round(random.uniform(CASHOUT_MIN, CASHOUT_MAX) * 100, 0)
+    if league not in _mainstream_leagues(): return "Do not cash out. Let it settle."
+    if not potential_profit or potential_profit <= 0: return "Do not cash out. Let it settle."
+    rng = random.Random(f"cashout-{bet_id}-{league}-{round(potential_profit, 2)}")
+    roll = rng.random()
+    if roll > 0.15: return "Do not cash out. Let it settle."
+    threshold = round(rng.uniform(CASHOUT_MIN, CASHOUT_MAX) * 100, 0)
     return f"Cash out when the cash-out offer reaches ~{threshold:.0f}% of potential profit. Do not wait for settlement."
 
 def required_action(bet, real_today, camo_count_today):
@@ -52,11 +42,6 @@ def required_action(bet, real_today, camo_count_today):
 
 def log_camouflage(instruction, match_text, odds):
     db.insert("camouflage_log", {
-        "created": db.iso(db.now_local()),
-        "match": match_text,
-        "market": instruction["market"],
-        "camo_type": instruction["type"],
-        "stake": instruction["stake"],
-        "odds": odds,
-        "reason": instruction["reason"],
+        "created": db.iso(db.now_local()), "match": match_text, "market": instruction["market"],
+        "camo_type": instruction["type"], "stake": instruction["stake"], "odds": odds, "reason": instruction["reason"],
     })
