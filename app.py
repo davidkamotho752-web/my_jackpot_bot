@@ -9,7 +9,9 @@ import core.tax as tax
 import core.camouflage as camo
 import core.settle as settle
 import core.team_resolve as team_resolve
+import core.hybrid as hybrid
 
+# Auto-initialize the cloud database
 try:
     from db_init import main as init_db
     init_db()
@@ -32,12 +34,14 @@ with st.sidebar:
             try:
                 import core.live_api as live_api
                 df = live_api.fetch_live_fixtures()
+                st.session_state['last_fixtures'] = df # Save for the Hybrid Engine
             except Exception:
                 pass
             
             if df.empty:
                 try:
                     df = fixtures.download(days_back=7, max_seasons=1)
+                    st.session_state['last_fixtures'] = df
                 except Exception:
                     pass
             
@@ -48,9 +52,9 @@ with st.sidebar:
                 st.error("No upcoming fixtures found in either source.")
 
     if st.button("Settle Results"):
-        with st.spinner("Checking ESPN for final scores..."):
+        with st.spinner("Checking ESPN for final scores and CLV..."):
             n = settle.settle_all()
-            st.success(f"Settled {n} matches.")
+            st.success(f"Settled {n} matches and calculated CLV.")
 
     st.markdown("---")
     with st.expander("➕ Add a Team not in the list"):
@@ -64,12 +68,33 @@ tab1, tab2, tab3, tab4, tab5 = st.tabs(["Daily Bets", "Jackpot", "Learning", "Ba
 
 with tab1:
     st.header("Daily Recommendations")
+    
+    # --- HYBRID ENGINE SECTION ---
+    st.subheader("🤖 Bet Better Model Edges (Automated)")
+    with st.spinner("Checking Bet Better vs Bookmakers..."):
+        try:
+            if 'last_fixtures' in st.session_state and not st.session_state['last_fixtures'].empty:
+                edges = hybrid.find_betbetter_edges(st.session_state['last_fixtures'])
+                
+                if edges:
+                    for edge in edges:
+                        st.success(f"**VALUE DETECTED** | {edge['Match']} | Pick: {edge['Selection']} | Bookie: {edge['Bookie Odds']} | BetBetter Fair: {edge['BetBetter Fair Odds']} | Edge: {edge['Edge %']}%")
+                else:
+                    st.info("No edges found between Bet Better and bookmaker odds today.")
+            else:
+                st.warning("Please click 'Refresh Upcoming Fixtures' in the sidebar first.")
+        except Exception as e:
+            st.warning(f"Hybrid engine waiting for data... ({e})")
+
+    st.markdown("---")
+    # --- STANDARD PREDICTOR SECTION ---
+    st.subheader("📊 Engine Predictions")
     with st.expander("ℹ️ How to use this / Why this matters"):
         st.write("This panel shows matches in the future that passed the model's edge threshold.")
         
     preds = db.q("SELECT * FROM predictions WHERE result='Pending' ORDER BY match_date ASC")
     if not preds:
-        st.info("No upcoming predictions. Click 'Refresh Upcoming Fixtures' in the sidebar.")
+        st.info("No upcoming predictions.")
     else:
         bets = [p for p in preds if p['decision'] == 'BET']
         skips = [p for p in preds if p['decision'] == 'SKIP']
@@ -143,29 +168,58 @@ with tab2:
 
 with tab3:
     st.header("Learning & Post-Mortem")
-    st.info("As matches finish and you click 'Settle Results', the engine analyzes why it won or lost here.")
+    st.info("As matches finish and you click 'Settle Results', the engine calculates your CLV and analyzes performance here.")
+    
+    settled = db.q("SELECT * FROM predictions WHERE result != 'Pending' LIMIT 20")
+    if settled:
+        df_settled = pd.DataFrame(settled)
+        st.dataframe(df_settled[['match_date', 'home', 'away', 'selection', 'result', 'clv']])
 
 with tab4:
     st.header("Bankroll & Camouflage")
     st.metric("Current Paper Balance", f"KES {float(db.get('bankroll', 5000)):,.0f}")
+    
+    st.subheader("Camouflage Log")
     camo_log = db.q("SELECT * FROM camouflage_log ORDER BY id DESC LIMIT 5")
     if camo_log:
         st.dataframe(pd.DataFrame(camo_log)[['created', 'match', 'stake', 'reason']])
+    else:
+        st.caption("No camouflage bets logged yet.")
 
 with tab5:
     st.header("Tipsters & Tracking")
-    with st.expander("ℹ️ How to use this / Why this matters"):
-        st.write("No free tipster APIs exist. Use the dropdown below to open their site, find a pick, and log it manually *before* the match.")
     
-    tipster_site = st.selectbox("🌐 Open a platform:", ["Select...", "Bet2Invest", "Oddspedia", "Tipstrr", "OLBG"])
+    with st.expander("📖 CLICK HERE FOR THE TIPSTER MANUAL (How to use this)", expanded=False):
+        st.markdown("""
+        ### The Only Metric That Matters: Closing Line Value (CLV)
+        Stop looking at their win rate. A tipster can hit 60% winners and still lose you money. 
+        * **What CLV is:** Your app compares the odds the tipster gave you against the closing odds. If their odds are higher than closing, they have Positive CLV.
+        * **How to judge them:** If a tipster consistently gets Positive CLV, they are finding real value. If they get Negative CLV, they are guessing.
+        * **Your Action:** Ignore any tipster whose CLV is negative after 50+ picks.
+        
+        ### The Math of "Luck" (Why you need 100+ Picks)
+        * **The Rule:** Do not trust any tipster with fewer than **100 settled picks**.
+        
+        ### How to Handle "Booking Codes"
+        * **The Reality:** There is no free API to automatically decode SportyBet codes.
+        * **The Workaround:** Load the code on SportyBet, look at the matches, and **manually type 3-5 of those picks** into this Tipster Log.
+        """)
+    
+    st.markdown("---")
+    st.subheader("Open a Platform")
+    tipster_site = st.selectbox("🌐 Select a site:", ["Select...", "Bet2Invest", "Oddspedia", "Tipstrr", "OLBG"])
     if tipster_site == "Bet2Invest":
-        st.markdown("👉 **[Open Bet2Invest](https://bet2invest.ca/tipsters/football)**")
+        st.markdown("👉 **[Open Bet2Invest](https://bet2invest.ca/tipsters/football)** - Look for 300+ settled bets and positive CLV.")
     elif tipster_site == "Oddspedia":
-        st.markdown("👉 **[Open Oddspedia](https://oddspedia.com/tips/tipsters-ranking)**")
+        st.markdown("👉 **[Open Oddspedia](https://oddspedia.com/tips/tipsters-ranking)** - Sort by Yield. Ignore anything over 30%.")
+    elif tipster_site == "Tipstrr":
+        st.markdown("👉 **[Open Tipstrr](https://tipstrr.com/)** - Check drawdown history.")
+    elif tipster_site == "OLBG":
+        st.markdown("👉 **[Open OLBG](https://www.olbg.com/best-tipsters/Football/1)** - Look for 12-month profitability.")
         
     st.markdown("---")
+    st.subheader("Log a Tipster Pick (Before Kickoff)")
     with st.form("tipster_form"):
-        st.subheader("Log a Tipster Pick")
         t_name = st.text_input("Tipster Name")
         col1, col2 = st.columns(2)
         t_home = col1.text_input("Home Team")
